@@ -15,6 +15,22 @@ from app.services.llm_service import (
     LLMServiceError,
 )
 
+from sqlalchemy import select
+
+from app.db.database import SessionLocal
+
+from app.db.models import (
+    ResearchRun,
+    ResearchTaskRecord,
+    ResearchSourceRecord,
+    EvidenceClaimRecord,
+    FactCheckRecord,
+    EvidenceAnalysisRecord,
+)
+
+from app.db.database import check_database_connection
+from app.services.persistence_service import persistence_service
+
 from app.agents.researcher import run_research_tasks_parallel
 
 from app.schemas.research import (
@@ -147,10 +163,12 @@ async def execute_research(plan: ResearchPlan):
         )
 
 
+
 @app.post("/api/research/run")
 async def run_complete_research(request: ResearchQuestionRequest):
 
     try:
+        # Execute the research workflow.
         result = await asyncio.to_thread(
             research_graph.invoke,
             {
@@ -162,8 +180,17 @@ async def run_complete_research(request: ResearchQuestionRequest):
             },
         )
 
+        # Save the complete result to PostgreSQL.
+        run_id = await asyncio.to_thread(
+            persistence_service.save_research_run,
+            request.question,
+            result,
+        )
+
         return {
             "success": True,
+
+            "research_run_id": run_id,
 
             "research_plan": result["plan"].model_dump(),
 
@@ -210,9 +237,168 @@ async def run_complete_research(request: ResearchQuestionRequest):
         )
 
     except Exception as exc:
-        print(f"[API] Research workflow failed: {exc}")
+        print(f"[API] Research workflow or persistence failed: {exc}")
 
         raise HTTPException(
             status_code=500,
-            detail="Research workflow failed.",
+            detail="Research workflow or database persistence failed.",
+        )
+
+
+@app.get("/api/db/health")
+async def database_health():
+
+    is_connected = await asyncio.to_thread(
+        check_database_connection
+    )
+
+    if not is_connected:
+        raise HTTPException(
+            status_code=503,
+            detail="PostgreSQL database is unavailable.",
+        )
+
+    return {
+        "success": True,
+        "database": "PostgreSQL",
+        "status": "connected",
+    }
+
+
+
+@app.get("/api/research/history/{run_id}")
+async def get_research_history(run_id: int):
+
+    def fetch_run():
+
+        db = SessionLocal()
+
+        try:
+            run = db.scalar(
+                select(ResearchRun).where(
+                    ResearchRun.id == run_id
+                )
+            )
+
+            if run is None:
+                return None
+
+            tasks = db.scalars(
+                select(ResearchTaskRecord).where(
+                    ResearchTaskRecord.run_id == run_id
+                )
+            ).all()
+
+            sources = db.scalars(
+                select(ResearchSourceRecord).where(
+                    ResearchSourceRecord.run_id == run_id
+                )
+            ).all()
+
+            claims = db.scalars(
+                select(EvidenceClaimRecord).where(
+                    EvidenceClaimRecord.run_id == run_id
+                )
+            ).all()
+
+            fact_checks = db.scalars(
+                select(FactCheckRecord).where(
+                    FactCheckRecord.run_id == run_id
+                )
+            ).all()
+
+            analysis = db.scalar(
+                select(EvidenceAnalysisRecord).where(
+                    EvidenceAnalysisRecord.run_id == run_id
+                )
+            )
+
+            return {
+                "research_run": {
+                    "id": run.id,
+                    "question": run.research_question,
+                    "title": run.research_title,
+                    "status": run.status,
+                    "created_at": run.created_at.isoformat(),
+                    "research_plan": run.research_plan,
+                    "summary": run.summary,
+                },
+
+                "tasks": [
+                    {
+                        "task_id": task.task_id,
+                        "topic": task.topic,
+                        "status": task.status,
+                        "error": task.error,
+                    }
+                    for task in tasks
+                ],
+
+                "sources": [
+                    {
+                        "source_id": source.source_id,
+                        "title": source.title,
+                        "url": source.url,
+                        "content_source": source.content_source,
+                    }
+                    for source in sources
+                ],
+
+                "claims": [
+                    {
+                        "claim_id": claim.claim_id,
+                        "claim_text": claim.claim_text,
+                        "source_id": claim.source_id,
+                        "supporting_passage": claim.supporting_passage,
+                    }
+                    for claim in claims
+                ],
+
+                "fact_checks": [
+                    {
+                        "claim_id": check.claim_id,
+                        "verdict": check.verdict,
+                        "rationale": check.rationale,
+                        "confidence": check.confidence,
+                    }
+                    for check in fact_checks
+                ],
+
+                "evidence_analysis": (
+                    {
+                        "overview": analysis.overview,
+                        "key_findings": analysis.key_findings,
+                        "evidence_gaps": analysis.evidence_gaps,
+                        "source_quality_notes": (
+                            analysis.source_quality_notes
+                        ),
+                        "claims_reviewed": analysis.claims_reviewed,
+                    }
+                    if analysis else None
+                ),
+            }
+
+        finally:
+            db.close()
+
+    try:
+        result = await asyncio.to_thread(fetch_run)
+
+        if result is None:
+            raise HTTPException(
+                status_code=404,
+                detail="Research run not found.",
+            )
+
+        return result
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        print(f"[API] History retrieval failed: {exc}")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not retrieve research history.",
         )
