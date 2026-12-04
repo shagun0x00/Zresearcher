@@ -14,15 +14,18 @@ def main():
         "charging infrastructure, and government policies."
     )
 
-    print("\n========== RESEARCH GRAPH ==========\n")
+    print("\n========== DAY 8 RESEARCH GRAPH TEST ==========\n")
 
     result = research_graph.invoke(
         {
             "question": question,
             "worker_results": [],
+            "follow_up_round": 0,
+            "all_follow_up_tasks": [],
         },
         config={
             "max_concurrency": 3,
+            "recursion_limit": 100,
         },
     )
 
@@ -38,9 +41,9 @@ def main():
     )
 
     # Worker results
-    print("\n========== WORKER RESULTS ==========\n")
+    print("\n========== ALL WORKER RESULTS ==========\n")
 
-    for worker in result["ordered_results"]:
+    for worker in result.get("ordered_results", []):
 
         print("-" * 60)
         print(f"TASK: {worker.task_id}")
@@ -55,31 +58,21 @@ def main():
     # Evidence analysis
     print("\n========== EVIDENCE ANALYSIS ==========\n")
 
-    analysis = result["evidence_analysis"]
+    analysis = result.get("evidence_analysis")
 
-    print(
-        json.dumps(
-            analysis.model_dump(),
-            indent=2,
-            ensure_ascii=False,
+    if analysis:
+        print(
+            json.dumps(
+                analysis.model_dump(),
+                indent=2,
+                ensure_ascii=False,
+            )
         )
-    )
-
-    # Fact-check results
-    print("\n========== FACT CHECK RESULTS ==========\n")
-
-    for claim in result["fact_check_results"]:
-
-        print("-" * 60)
-        print(f"CLAIM ID: {claim.claim_id}")
-        print(f"CLAIM: {claim.claim_text}")
-        print(f"SOURCE: {claim.source_id}")
-        print(f"VERDICT: {claim.verdict}")
-        print(f"CONFIDENCE: {claim.confidence}")
-        print(f"RATIONALE: {claim.rationale}")
 
     # Fact-check summary
-    fact_checks = result["fact_check_results"]
+    print("\n========== FACT CHECK SUMMARY ==========\n")
+
+    fact_checks = result.get("fact_check_results", [])
 
     fact_check_summary = {
         "total_claims": len(fact_checks),
@@ -97,15 +90,57 @@ def main():
         ),
     }
 
+    print(fact_check_summary)
+
+    # Coverage review
+    print("\n========== COVERAGE REVIEW ==========\n")
+
+    coverage = result.get("coverage_review")
+
+    if coverage:
+        print(
+            json.dumps(
+                coverage.model_dump(),
+                indent=2,
+                ensure_ascii=False,
+            )
+        )
+
+    # Follow-up information
+    print("\n========== FOLLOW-UP RESEARCH ==========\n")
+
+    print(
+        "Follow-up rounds completed:",
+        result.get("follow_up_round", 0),
+    )
+
+    print(
+        "Final follow-up tasks:",
+        [
+            task.model_dump()
+            for task in result.get("follow_up_tasks", [])
+        ],
+    )
+
+    # Final execution summary
     print("\n========== EXECUTION SUMMARY ==========\n")
 
     print("Research summary:")
-    print(result["summary"])
+    print(result.get("summary"))
 
-    print("\nFact-check summary:")
-    print(fact_check_summary)
+    print("Total worker results:", len(result.get("ordered_results", [])))
 
-    print("\n========== DAY 6 TEST FINISHED ==========\n")
+    print(
+        "Coverage score:",
+        coverage.coverage_score if coverage else "Not available",
+    )
+
+    print(
+        "Research sufficient:",
+        coverage.is_sufficient if coverage else "Not available",
+    )
+
+    print("\n========== DAY 8 TEST FINISHED ==========\n")
 
 
 if __name__ == "__main__":

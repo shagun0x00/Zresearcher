@@ -1,4 +1,6 @@
 
+from sqlalchemy import select
+
 from app.db.database import SessionLocal
 from app.db.models import (
     ResearchRun,
@@ -7,6 +9,20 @@ from app.db.models import (
     EvidenceClaimRecord,
     FactCheckRecord,
     EvidenceAnalysisRecord,
+    ResearchReportRecord,
+)
+
+from sqlalchemy import select
+
+from app.db.database import SessionLocal
+from app.db.models import (
+    ResearchRun,
+    ResearchTaskRecord,
+    ResearchSourceRecord,
+    EvidenceClaimRecord,
+    FactCheckRecord,
+    EvidenceAnalysisRecord,
+    ResearchReportRecord,  # NEW: report model
 )
 
 
@@ -32,7 +48,10 @@ class PersistenceService:
         db = SessionLocal()
 
         try:
-            # Convert the workflow output.
+            # -------------------------------------------------
+            # 1. EXTRACT WORKFLOW DATA
+            # -------------------------------------------------
+
             research_plan = self._to_dict(
                 result.get("research_plan") or result.get("plan")
             )
@@ -51,24 +70,8 @@ class PersistenceService:
                 for worker in worker_results
             }
 
-            print("[DATABASE DEBUG] Result keys:", list(result.keys()))
-            print("[DATABASE DEBUG] Research plan:", research_plan)
-
-            tasks = research_plan.get("tasks", [])
-
-            print("[DATABASE DEBUG] Tasks found:", len(tasks))
-            print(
-                "[DATABASE DEBUG] Task IDs:",
-                [task.get("task_id") for task in tasks]
-            )
-
-            print(
-                "[DATABASE DEBUG] Worker task IDs:",
-                [worker.get("task_id") for worker in worker_results]
-            )
-
-
             evidence_analysis = result.get("evidence_analysis")
+
             if evidence_analysis is not None:
                 evidence_analysis = self._to_dict(evidence_analysis)
 
@@ -77,15 +80,63 @@ class PersistenceService:
                 for item in result.get("fact_check_results", [])
             ]
 
+            # NEW: Extract report and audit data.
+            report_data = self._to_dict(result.get("report"))
+            audit_data = self._to_dict(result.get("report_audit"))
 
             # -------------------------------------------------
-            # 1. INSERT RESEARCH RUN
+            # 2. COLLECT INITIAL AND FOLLOW-UP TASKS
+            # -------------------------------------------------
+
+            all_tasks = {}
+
+            for task_data in research_plan.get("tasks", []):
+                task_data = self._to_dict(task_data)
+                task_id = int(task_data["task_id"])
+                all_tasks[task_id] = task_data
+
+            for task_data in result.get("all_follow_up_tasks", []):
+                task_data = self._to_dict(task_data)
+                task_id = int(task_data["task_id"])
+                all_tasks[task_id] = task_data
+
+            worker_task_ids = {
+                int(worker["task_id"])
+                for worker in worker_results
+            }
+
+            missing_tasks = worker_task_ids - set(all_tasks.keys())
+
+            if missing_tasks:
+                raise ValueError(
+                    "Some worker tasks have no corresponding task "
+                    "definitions. Missing task IDs: "
+                    f"{sorted(missing_tasks)}. "
+                    "Check all_follow_up_tasks in research_graph.py."
+                )
+
+            print(
+                "[DATABASE] Initial tasks:",
+                len(research_plan.get("tasks", []))
+            )
+            print(
+                "[DATABASE] Follow-up tasks:",
+                len(result.get("all_follow_up_tasks", []))
+            )
+            print(
+                "[DATABASE] Total tasks to save:",
+                len(all_tasks)
+            )
+
+            # -------------------------------------------------
+            # 3. INSERT RESEARCH RUN
             # -------------------------------------------------
 
             run = ResearchRun(
                 research_question=question,
                 research_title=research_plan.get(
-                    "research_title", "Untitled Research"
+                    "research_title",
+                    "Untitled Research"
                 ),
                 status="completed",
                 research_plan=research_plan,
@@ -98,40 +149,12 @@ class PersistenceService:
             run_id = run.id
 
             # -------------------------------------------------
-            # 2. INSERT ALL RESEARCH TASKS
+            # 4. INSERT ALL TASKS BEFORE SOURCES
             # -------------------------------------------------
-
-            from sqlalchemy import select
-
-            tasks = research_plan.get("tasks", [])
-
-            # Build a lookup of planned tasks.
-            planned_tasks = {}
-
-            for task_data in tasks:
-                task_data = self._to_dict(task_data)
-                task_id = int(task_data["task_id"])
-                planned_tasks[task_id] = task_data
-
-            # Every worker task must have a corresponding planned task.
-            worker_task_ids = {
-                int(worker["task_id"])
-                for worker in worker_results
-            }
-
-            missing_tasks = worker_task_ids - set(planned_tasks.keys())
-
-            if missing_tasks:
-                raise ValueError(
-                    f"Worker tasks have no matching planner tasks: "
-                    f"{sorted(missing_tasks)}. "
-                    f"Available planner task IDs: "
-                    f"{sorted(planned_tasks.keys())}"
-                )
 
             task_records = []
 
-            for task_id, task_data in planned_tasks.items():
+            for task_id, task_data in sorted(all_tasks.items()):
                 worker = worker_by_task.get(task_id, {})
 
                 task_records.append(
@@ -142,21 +165,19 @@ class PersistenceService:
                         description=task_data["description"],
                         priority=task_data["priority"],
                         expected_output=task_data["expected_output"],
-                        status=worker.get("status", "failed"),
+                        status=worker.get("status", "pending"),
                         error=worker.get("error"),
                     )
                 )
 
             if not task_records:
                 raise ValueError(
-                    "No research task records were generated. "
-                    "Check the research_plan structure."
+                    "No research tasks were found to persist."
                 )
 
             db.add_all(task_records)
             db.flush()
 
-            # Verify that PostgreSQL can see the inserted parent rows.
             saved_task_ids = set(
                 db.execute(
                     select(ResearchTaskRecord.task_id).where(
@@ -165,26 +186,28 @@ class PersistenceService:
                 ).scalars().all()
             )
 
-            print(
-                "[DATABASE DEBUG] Task IDs persisted:",
-                sorted(saved_task_ids)
-            )
+            expected_task_ids = set(all_tasks.keys())
 
-            if not worker_task_ids.issubset(saved_task_ids):
+            if saved_task_ids != expected_task_ids:
                 raise ValueError(
-                    f"Task insertion verification failed. "
-                    f"Expected: {sorted(worker_task_ids)}, "
+                    "Task persistence verification failed. "
+                    f"Expected: {sorted(expected_task_ids)}, "
                     f"Found: {sorted(saved_task_ids)}"
                 )
 
+            print(
+                "[DATABASE] Persisted task IDs:",
+                sorted(saved_task_ids)
+            )
+
             # -------------------------------------------------
-            # 3. INSERT ALL RESEARCH SOURCES
+            # 5. INSERT SOURCES
             # -------------------------------------------------
 
             source_records = []
 
             for worker in worker_results:
-                task_id = worker["task_id"]
+                task_id = int(worker["task_id"])
 
                 for source_data in worker.get("sources", []):
                     source_data = self._to_dict(source_data)
@@ -199,25 +222,21 @@ class PersistenceService:
                             snippet=source_data.get("snippet", ""),
                             content=source_data.get("content", ""),
                             content_source=source_data.get(
-                                "content_source", "search_snippet"
+                                "content_source",
+                                "search_snippet"
                             ),
                             published_date=source_data.get(
                                 "published_date"
                             ),
-                            retrieved_at=source_data.get(
-                                "retrieved_at"
-                            ),
+                            retrieved_at=source_data.get("retrieved_at"),
                         )
                     )
 
             db.add_all(source_records)
-
-            # IMPORTANT:
-            # Claims reference sources, so flush sources first.
             db.flush()
 
             # -------------------------------------------------
-            # 4. INSERT EVIDENCE CLAIMS
+            # 6. INSERT EVIDENCE CLAIMS
             # -------------------------------------------------
 
             claim_records = []
@@ -239,12 +258,10 @@ class PersistenceService:
                     )
 
             db.add_all(claim_records)
-
-            # Fact checks reference evidence claims.
             db.flush()
 
             # -------------------------------------------------
-            # 5. INSERT FACT-CHECK RESULTS
+            # 7. INSERT FACT-CHECK RESULTS
             # -------------------------------------------------
 
             fact_check_records = []
@@ -259,15 +276,16 @@ class PersistenceService:
                         confidence=check_data["confidence"],
                         verification_method=check_data.get(
                             "verification_method",
-                            "llm_evidence_assessment",
+                            "llm_evidence_assessment"
                         ),
                     )
                 )
 
             db.add_all(fact_check_records)
+            db.flush()
 
             # -------------------------------------------------
-            # 6. INSERT EVIDENCE ANALYSIS
+            # 8. INSERT EVIDENCE ANALYSIS
             # -------------------------------------------------
 
             if evidence_analysis:
@@ -291,7 +309,20 @@ class PersistenceService:
                 db.add(analysis_record)
 
             # -------------------------------------------------
-            # 7. COMMIT TRANSACTION
+            # 9. INSERT RESEARCH REPORT AND AUDIT (NEW)
+            # -------------------------------------------------
+
+            if report_data:
+                report_record = ResearchReportRecord(
+                    run_id=run_id,
+                    report_data=report_data,
+                    audit_data=audit_data,
+                )
+
+                db.add(report_record)
+
+            # -------------------------------------------------
+            # 10. COMMIT TRANSACTION
             # -------------------------------------------------
 
             db.commit()
@@ -299,6 +330,12 @@ class PersistenceService:
             print(
                 f"[DATABASE] Research run {run_id} saved successfully."
             )
+            print(
+                f"[DATABASE] Total tasks saved: {len(saved_task_ids)}"
+            )
+
+            if report_data:
+                print("[DATABASE] Research report and audit saved.")
 
             return run_id
 
@@ -314,5 +351,7 @@ class PersistenceService:
         finally:
             db.close()
 
+
+persistence_service = PersistenceService()
 
 persistence_service = PersistenceService()

@@ -15,6 +15,14 @@ from sqlalchemy import (
     JSON,
 )
 
+from sqlalchemy import (
+    Column,
+    Integer,
+    ForeignKey,
+    JSON,
+    DateTime,
+)
+
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.database import Base
@@ -352,5 +360,24 @@ class EvidenceAnalysisRecord(Base):
 
     claims_reviewed: Mapped[int] = mapped_column(
         Integer,
+        nullable=False,
+    )
+
+
+class ResearchReportRecord(Base):
+    __tablename__ = "research_reports"
+
+    id = Column(Integer, primary_key=True, index=True)
+    run_id = Column(
+        Integer,
+        ForeignKey("research_runs.id"),
+        unique=True,
+        nullable=False,
+    )
+    report_data = Column(JSON, nullable=False)
+    audit_data = Column(JSON, nullable=False)
+    created_at = Column(
+        DateTime(timezone=True),
+        default=utc_now,
         nullable=False,
     )

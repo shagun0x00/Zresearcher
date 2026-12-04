@@ -228,6 +228,20 @@ async def run_complete_research(request: ResearchQuestionRequest):
                     for claim in result["fact_check_results"]
                 ),
             },
+            "coverage_review": (
+                result["coverage_review"].model_dump()
+                if result.get("coverage_review")
+                else None
+            ),
+
+            "follow_up_round": result.get("follow_up_round", 0),
+
+            "follow_up_tasks": [
+                task.model_dump()
+                for task in result.get("follow_up_tasks", [])
+            ],
+            "report": result.get("report"),
+            "report_audit": result.get("report_audit"),
         }
 
     except LLMServiceError:
