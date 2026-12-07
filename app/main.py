@@ -26,6 +26,7 @@ from app.db.models import (
     EvidenceClaimRecord,
     FactCheckRecord,
     EvidenceAnalysisRecord,
+    ResearchReportRecord,
 )
 
 from app.db.database import check_database_connection
@@ -326,6 +327,11 @@ async def get_research_history(run_id: int):
                     EvidenceAnalysisRecord.run_id == run_id
                 )
             )
+            report_record = db.scalar(
+                select(ResearchReportRecord).where(
+                    ResearchReportRecord.run_id == run_id
+                )
+            )
 
             return {
                 "research_run": {
@@ -389,6 +395,15 @@ async def get_research_history(run_id: int):
                         "claims_reviewed": analysis.claims_reviewed,
                     }
                     if analysis else None
+                ),
+                "report": (
+                    report_record.report_data
+                    if report_record else None
+                ),
+
+                "report_audit": (
+                    report_record.audit_data
+                    if report_record else None
                 ),
             }
 

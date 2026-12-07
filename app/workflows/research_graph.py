@@ -121,7 +121,7 @@ def dispatch_research_tasks(state: ResearchState):
     plan = state["plan"]
 
     if not plan or not plan.tasks:
-        return END
+        return "no_tasks"
 
     tasks = plan.tasks[:6]
 
@@ -132,7 +132,6 @@ def dispatch_research_tasks(state: ResearchState):
         )
         for task in tasks
     ]
-
 
 # --------------------------------------------------
 # 4. FOLLOW-UP TASK DISPATCH
@@ -466,6 +465,9 @@ def build_research_graph():
     workflow.add_conditional_edges(
         "planner",
         dispatch_research_tasks,
+        {
+            "no_tasks": END,
+        },
     )
 
     # Shared worker execution and aggregation
@@ -495,10 +497,10 @@ def build_research_graph():
         "coverage_reviewer",
         route_after_coverage_review,
         {
-            "end": END,
+            "end": "report_writer",
             "follow_up": "generate_follow_up_tasks",
         },
-    )
+    )   
 
     # Generate and dispatch follow-up tasks
     workflow.add_conditional_edges(
