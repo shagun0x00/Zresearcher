@@ -35,21 +35,44 @@ st.title("Research Workspace")
 question = render_research_form()
 
 if question:
+    st.session_state.pop("latest_research", None)
 
-    with st.spinner(
-        "Research agents are executing the investigation..."
-    ):
+    st.subheader("Live Research Activity")
 
-        try:
-            result = api_service.run_research(question)
+    activity_placeholder = st.empty()
+    events = []
 
-            st.session_state["latest_research"] = result
+    def update_progress(event):
+        events.append(event)
 
-            st.success("Research execution finished.")
+        with activity_placeholder.container():
+            st.markdown("#### Research workflow")
 
-        except RuntimeError as error:
-            st.error(str(error))
+            for item in events:
+                st.markdown(
+                    f"**{item['stage']}** — {item['message']}"
+                )
 
+    try:
+        result = api_service.run_research_stream(
+            question,
+            update_progress,
+        )
+
+        st.session_state["latest_research"] = result
+
+        with activity_placeholder.container():
+            st.markdown("#### Research workflow")
+
+            for item in events:
+                st.markdown(
+                    f"**{item['stage']}** — {item['message']}"
+                )
+
+            st.success("Research execution completed.")
+
+    except RuntimeError as error:
+        st.error(str(error))
 
 result = st.session_state.get("latest_research")
 

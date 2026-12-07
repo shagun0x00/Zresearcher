@@ -3,6 +3,9 @@
 from fastapi import FastAPI
 from datetime import datetime, timezone
 import asyncio
+import json
+
+from fastapi.responses import StreamingResponse
 
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
@@ -163,7 +166,243 @@ async def execute_research(plan: ResearchPlan):
             detail="Research execution failed.",
         )
 
+def research_event_stream(question: str):
+    def send_event(event_type, **data):
+        payload = {"type": event_type, **data}
+        return f"data: {json.dumps(payload, default=str, ensure_ascii=False)}\n\n"
 
+    def make_signature(value):
+        if hasattr(value, "model_dump"):
+            value = value.model_dump()
+        return json.dumps(value, sort_keys=True, default=str)
+
+    def to_dict(value):
+        if hasattr(value, "model_dump"):
+            return value.model_dump()
+        return value
+
+    initial_state = {
+        "question": question,
+        "worker_results": [],
+        "all_follow_up_tasks": [],
+    }
+
+    # These variables belong to this research request only.
+    planner_event_sent = False
+    previous_worker_count = 0
+    previous_aggregation = None
+    previous_analysis = None
+    previous_fact_check = None
+    previous_coverage = None
+    previous_follow_up_count = 0
+    report_event_sent = False
+    audit_event_sent = False
+
+    final_state = None
+
+    try:
+        yield send_event(
+            "progress",
+            stage="Research",
+            message="Research request received. Preparing the workflow."
+        )
+
+        for state in research_graph.stream(
+            initial_state,
+            config={"max_concurrency": 3},
+            stream_mode="values",
+        ):
+            final_state = state
+
+            # 1. Planner
+            if state.get("plan") and not planner_event_sent:
+                yield send_event(
+                    "progress",
+                    stage="Research Planner",
+                    message="Research plan created successfully."
+                )
+                planner_event_sent = True
+
+            # 2. Research workers
+            worker_results = state.get("worker_results", [])
+            worker_count = len(worker_results)
+
+            if worker_count > previous_worker_count:
+                yield send_event(
+                    "progress",
+                    stage="Research Workers",
+                    message=f"{worker_count} research task result(s) received."
+                )
+                previous_worker_count = worker_count
+
+            # 3. Result aggregation
+            ordered_results = state.get("ordered_results")
+
+            if ordered_results is not None:
+                current_signature = make_signature(ordered_results)
+
+                if current_signature != previous_aggregation:
+                    yield send_event(
+                        "progress",
+                        stage="Evidence Collection",
+                        message="Research results have been organized."
+                    )
+                    previous_aggregation = current_signature
+
+            # 4. Evidence analysis
+            evidence_analysis = state.get("evidence_analysis")
+
+            if evidence_analysis is not None:
+                current_signature = make_signature(evidence_analysis)
+
+                if current_signature != previous_analysis:
+                    yield send_event(
+                        "progress",
+                        stage="Evidence Analyst",
+                        message="Evidence analysis completed."
+                    )
+                    previous_analysis = current_signature
+
+            # 5. Fact checking
+            fact_check_results = state.get("fact_check_results")
+
+            if fact_check_results is not None:
+                current_signature = make_signature(fact_check_results)
+
+                if current_signature != previous_fact_check:
+                    yield send_event(
+                        "progress",
+                        stage="Fact Checker",
+                        message="Evidence-based claim review completed."
+                    )
+                    previous_fact_check = current_signature
+
+            # 6. Coverage review
+            coverage_review = state.get("coverage_review")
+
+            if coverage_review is not None:
+                current_signature = make_signature(coverage_review)
+
+                if current_signature != previous_coverage:
+                    yield send_event(
+                        "progress",
+                        stage="Coverage Reviewer",
+                        message="Research coverage review completed."
+                    )
+                    previous_coverage = current_signature
+
+            # 7. Follow-up research tasks
+            all_follow_up_tasks = state.get("all_follow_up_tasks", [])
+            follow_up_count = len(all_follow_up_tasks)
+
+            if follow_up_count > previous_follow_up_count:
+                new_tasks = follow_up_count - previous_follow_up_count
+
+                yield send_event(
+                    "progress",
+                    stage="Follow-up Research",
+                    message=f"{new_tasks} additional research task(s) prepared."
+                )
+
+                previous_follow_up_count = follow_up_count
+
+            # 8. Report writing
+            if state.get("report") and not report_event_sent:
+                yield send_event(
+                    "progress",
+                    stage="Report Writer",
+                    message="Research report generated."
+                )
+                report_event_sent = True
+
+            # 9. Report auditing
+            if state.get("report_audit") and not audit_event_sent:
+                yield send_event(
+                    "progress",
+                    stage="Report Auditor",
+                    message="Report quality audit completed."
+                )
+                audit_event_sent = True
+
+        if final_state is None:
+            raise RuntimeError("Research workflow returned no final state.")
+
+        # Persist the completed research run.
+        run_id = persistence_service.save_research_run(
+            question,
+            final_state,
+        )
+
+        ordered_results = final_state.get("ordered_results", [])
+        fact_check_results = final_state.get("fact_check_results", [])
+
+        fact_check_summary = {
+            "total_claims": len(fact_check_results),
+            "supported": sum(
+                1 for item in fact_check_results
+                if item.verdict == "supported"
+            ),
+            "contradicted": sum(
+                1 for item in fact_check_results
+                if item.verdict == "contradicted"
+            ),
+            "insufficient": sum(
+                1 for item in fact_check_results
+                if item.verdict == "insufficient"
+            ),
+        }
+
+        result = {
+            "success": True,
+            "research_run_id": run_id,
+            "research_plan": to_dict(final_state["plan"]),
+            "worker_results": [
+                to_dict(worker) for worker in ordered_results
+            ],
+            "research_summary": final_state.get("summary"),
+            "evidence_analysis": to_dict(
+                final_state.get("evidence_analysis")
+            ),
+            "fact_check_results": [
+                to_dict(item) for item in fact_check_results
+            ],
+            "fact_check_summary": fact_check_summary,
+            "coverage_review": to_dict(
+                final_state.get("coverage_review")
+            ),
+            "follow_up_round": final_state.get("follow_up_round", 0),
+            "follow_up_tasks": [
+                to_dict(task)
+                for task in final_state.get("follow_up_tasks", [])
+            ],
+            "report": to_dict(final_state.get("report")),
+            "report_audit": to_dict(final_state.get("report_audit")),
+        }
+
+        yield send_event(
+            "complete",
+            result=result,
+        )
+
+    except Exception as exc:
+        print("[API] Streaming research workflow failed:", exc)
+
+        yield send_event(
+            "error",
+            message=str(exc),
+        )
+
+@app.post("/api/research/run/stream")
+async def run_research_stream(request: ResearchQuestionRequest):
+    return StreamingResponse(
+        research_event_stream(request.question),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 
 @app.post("/api/research/run")
 async def run_complete_research(request: ResearchQuestionRequest):
@@ -279,6 +518,51 @@ async def database_health():
         "status": "connected",
     }
 
+@app.get("/api/research/history")
+async def list_research_history(limit: int = 20, offset: int = 0):
+
+    if limit < 1 or limit > 100:
+        return {
+            "success": False,
+            "error": "Limit must be between 1 and 100."
+        }
+
+    if offset < 0:
+        return {
+            "success": False,
+            "error": "Offset cannot be negative."
+        }
+
+    def fetch_runs():
+        db = SessionLocal()
+
+        try:
+            runs = db.scalars(
+                select(ResearchRun)
+                .order_by(ResearchRun.created_at.desc())
+                .offset(offset)
+                .limit(limit)
+            ).all()
+
+            return {
+                "success": True,
+                "count": len(runs),
+                "items": [
+                    {
+                        "id": run.id,
+                        "title": run.research_title,
+                        "question": run.research_question,
+                        "status": run.status,
+                        "created_at": run.created_at.isoformat(),
+                    }
+                    for run in runs
+                ],
+            }
+
+        finally:
+            db.close()
+
+    return await asyncio.to_thread(fetch_runs)
 
 
 @app.get("/api/research/history/{run_id}")
