@@ -48,7 +48,7 @@ class APIService:
                 stream_url,
                 json={"question": question},
                 stream=True,
-                timeout=(10, 600),
+                timeout=(10, None),
             ) as response:
 
                 response.raise_for_status()
