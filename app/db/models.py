@@ -381,3 +381,70 @@ class ResearchReportRecord(Base):
         default=utc_now,
         nullable=False,
     )
+
+class ResearchJob(Base):
+    __tablename__ = "research_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+
+    job_id = Column(
+        String(36),
+        unique=True,
+        nullable=False,
+        index=True,
+    )
+
+    research_question = Column(
+        Text,
+        nullable=False,
+    )
+
+    status = Column(
+        String(30),
+        nullable=False,
+        default="queued",
+        index=True,
+    )
+
+    current_stage = Column(
+        String(100),
+        nullable=True,
+    )
+
+    progress_events = Column(
+        JSON,
+        nullable=False,
+        default=list,
+    )
+
+    result = Column(
+        JSON,
+        nullable=True,
+    )
+
+    research_run_id = Column(
+        Integer,
+        ForeignKey("research_runs.id", ondelete="SET NULL"),
+        nullable=True,
+    )
+
+    error = Column(
+        Text,
+        nullable=True,
+    )
+
+    created_at = Column(
+        DateTime(timezone=True),
+        default=utc_now,
+        nullable=False,
+    )
+
+    started_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    completed_at = Column(
+        DateTime(timezone=True),
+        nullable=True,
+    )

@@ -1,7 +1,9 @@
-import streamlit as st
 
 import sys
+import time
 from pathlib import Path
+
+import streamlit as st
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
@@ -10,7 +12,6 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from frontend.components.sidebar import render_sidebar
 from frontend.components.research_form import render_research_form
-from frontend.components.progress import render_research_progress
 from frontend.components.report_view import render_report
 from frontend.components.source_view import render_sources
 from frontend.components.evidence_view import render_evidence_analysis
@@ -32,83 +33,17 @@ render_sidebar()
 
 st.title("Research Workspace")
 
-question = render_research_form()
 
-if question:
-    st.session_state.pop("latest_research", None)
-
-    st.subheader("Live Research Activity")
-
-    status_placeholder = st.empty()
-    loading_placeholder = st.empty()
-    activity_placeholder = st.empty()
-
-    events = []
-
-    with status_placeholder.container():
-        st.info("Research is running. Agents are processing your request.")
-
-    with loading_placeholder.container():
-        st.progress(0, text="Initializing research workflow...")
-
-    def update_progress(event):
-        events.append(event)
-
-        # Event-based progress indicator.
-        progress_value = min(len(events) / 9, 0.95)
-
-        with loading_placeholder.container():
-            st.progress(
-                progress_value,
-                text="Research workflow is running..."
-            )
-
-        with activity_placeholder.container():
-            st.markdown("#### Research workflow")
-
-            for item in events:
-                st.markdown(
-                    f"**{item['stage']}** — {item['message']}"
-                )
-
-    try:
-        # Keep an active spinner visible during the entire API request.
-        with st.spinner("Research agents are working. Please wait..."):
-            result = api_service.run_research_stream(
-                question,
-                update_progress,
-            )
-
-        st.session_state["latest_research"] = result
-
-        with loading_placeholder.container():
-            st.progress(1.0, text="Research completed.")
-
-        status_placeholder.success(
-            "Research execution completed successfully."
-        )
-
-        with activity_placeholder.container():
-            st.markdown("#### Research workflow")
-
-            for item in events:
-                st.markdown(
-                    f"**{item['stage']}** — {item['message']}"
-                )
-
-    except RuntimeError as error:
-        status_placeholder.empty()
-        loading_placeholder.empty()
-        st.error(str(error))
-result = st.session_state.get("latest_research")
-
-if result:
-
+def display_research_results(result):
     st.divider()
-
     st.header("Research Results")
 
-    summary = result.get("summary", {})
+    summary = (
+        result.get("research_summary")
+        or result.get("summary")
+        or {}
+    )
+
     worker_results = (
         result.get("worker_results")
         or result.get("ordered_results")
@@ -149,3 +84,183 @@ if result:
     st.divider()
 
     render_report_download(result.get("report"))
+
+
+def monitor_research_job(job_id):
+    st.subheader("Live Research Activity")
+
+    status_placeholder = st.empty()
+    progress_placeholder = st.empty()
+    activity_placeholder = st.empty()
+
+    try:
+        while True:
+            job = api_service.get_research_job(job_id)
+
+            status = job.get("status", "unknown")
+            events = job.get("progress_events", [])
+
+            if status == "completed":
+                progress_placeholder.progress(
+                    1.0,
+                    text="Research completed.",
+                )
+
+                status_placeholder.success(
+                    "Research execution completed successfully."
+                )
+
+                with activity_placeholder.container():
+                    st.markdown("#### Research workflow")
+
+                    for event in events:
+                        st.markdown(
+                            f"**{event.get('stage', 'Research')}** "
+                            f"— {event.get('message', '')}"
+                        )
+
+                result = job.get("result")
+
+                if result:
+                    st.session_state["latest_research"] = result
+
+                st.session_state.pop("active_research_job", None)
+                return
+
+            if status == "failed":
+                status_placeholder.error(
+                    f"Research failed: {job.get('error') or 'Unknown error'}"
+                )
+
+                with activity_placeholder.container():
+                    st.markdown("#### Research workflow")
+
+                    for event in events:
+                        st.markdown(
+                            f"**{event.get('stage', 'Research')}** "
+                            f"— {event.get('message', '')}"
+                        )
+
+                st.session_state.pop("active_research_job", None)
+                return
+
+            status_placeholder.info(
+                f"Research status: {status} | "
+                f"Current stage: {job.get('current_stage', 'Starting')}"
+            )
+
+            progress_value = min(len(events) / 10, 0.90)
+
+            progress_placeholder.progress(
+                progress_value,
+                text="Research workflow is running...",
+            )
+
+            with activity_placeholder.container():
+                st.markdown("#### Research workflow")
+
+                if events:
+                    for event in events:
+                        st.markdown(
+                            f"**{event.get('stage', 'Research')}** "
+                            f"— {event.get('message', '')}"
+                        )
+                else:
+                    st.write("Waiting for research activity...")
+
+            time.sleep(2)
+
+    except RuntimeError as error:
+        st.error(str(error))
+        st.info(
+            "The research job may still be running in the backend. "
+            "Its ID has been retained so monitoring can be resumed."
+        )
+
+
+# Research submission form
+question = render_research_form()
+
+if question:
+    try:
+        submission = api_service.submit_research_job(question)
+
+        job_id = submission["job_id"]
+
+        st.session_state["active_research_job"] = job_id
+        st.session_state.pop("latest_research", None)
+
+        st.success(f"Research job submitted. Job ID: {job_id}")
+
+    except RuntimeError as error:
+        st.error(str(error))
+
+
+# Allow previously submitted jobs to be reopened.
+st.divider()
+st.subheader("Recent Research Jobs")
+
+try:
+    recent_jobs = api_service.list_research_jobs(limit=20)
+
+    if recent_jobs:
+        job_labels = {
+            job["job_id"]: (
+                f'{job["research_question"][:75]} '
+                f'| {job["status"]} '
+                f'| {job["job_id"][:8]}'
+            )
+            for job in recent_jobs
+        }
+
+        selected_job_id = st.selectbox(
+            "Select a previous research job",
+            options=list(job_labels.keys()),
+            format_func=lambda job_id: job_labels[job_id],
+        )
+
+        if st.button("Open Selected Job"):
+            selected_job = api_service.get_research_job(
+                selected_job_id
+            )
+
+            if selected_job["status"] in ("queued", "running"):
+                st.session_state["active_research_job"] = selected_job_id
+                st.session_state.pop("latest_research", None)
+                st.rerun()
+
+            elif selected_job["status"] == "completed":
+                st.session_state["latest_research"] = (
+                    selected_job.get("result")
+                )
+                st.session_state.pop("active_research_job", None)
+                st.rerun()
+
+            else:
+                st.error(
+                    selected_job.get("error")
+                    or "This research job failed."
+                )
+
+    else:
+        st.info("No research jobs found yet.")
+
+except RuntimeError as error:
+    st.warning(f"Could not load recent jobs: {error}")
+
+
+# Resume monitoring an active job.
+active_job_id = st.session_state.get("active_research_job")
+
+if active_job_id:
+    st.divider()
+    st.info(f"Monitoring research job: {active_job_id}")
+
+    monitor_research_job(active_job_id)
+
+
+# Display the latest completed research.
+result = st.session_state.get("latest_research")
+
+if result:
+    display_research_results(result)

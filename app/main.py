@@ -42,6 +42,7 @@ from app.schemas.research import (
     ResearchWorkerResult,
 )
 from app.workflows.research_graph import research_graph
+from app.services.job_manager import job_manager
 
 from fastapi import HTTPException
 
@@ -391,6 +392,63 @@ def research_event_stream(question: str):
             "error",
             message=str(exc),
         )
+
+@app.post("/api/research/jobs")
+async def create_research_job(request: ResearchQuestionRequest):
+    try:
+        job_id = await asyncio.to_thread(
+            job_manager.submit_job,
+            request.question,
+        )
+
+        return {
+            "success": True,
+            "job_id": job_id,
+            "status": "queued",
+            "message": "Research job submitted successfully.",
+        }
+
+    except Exception as exc:
+        print(f"[API] Failed to submit research job: {exc}")
+
+        raise HTTPException(
+            status_code=500,
+            detail="Could not submit research job.",
+        )
+
+
+@app.get("/api/research/jobs/{job_id}")
+async def get_research_job(job_id: str):
+    job = await asyncio.to_thread(
+        job_manager.get_job,
+        job_id,
+    )
+
+    if job is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Research job not found.",
+        )
+
+    return {
+        "success": True,
+        "job": job,
+    }
+
+
+@app.get("/api/research/jobs")
+async def list_research_jobs(limit: int = 20, offset: int = 0):
+    jobs = await asyncio.to_thread(
+        job_manager.list_jobs,
+        limit,
+        offset,
+    )
+
+    return {
+        "success": True,
+        "count": len(jobs),
+        "items": jobs,
+    }
 
 @app.post("/api/research/run/stream")
 async def run_research_stream(request: ResearchQuestionRequest):

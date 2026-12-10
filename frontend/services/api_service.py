@@ -2,7 +2,8 @@
 import requests
 import json
 
-from utils.config import (
+
+from frontend.utils.config import (
     API_BASE_URL,
     RESEARCH_ENDPOINT,
 )
@@ -89,6 +90,71 @@ class APIService:
             raise RuntimeError(
                 f"Research API request failed: {error}"
             ) from error
+    
+    @staticmethod
+    def submit_research_job(question):
+        endpoint = f"{API_BASE_URL}/api/research/jobs"
+
+        try:
+            response = requests.post(
+                endpoint,
+                json={"question": question},
+                timeout=30,
+            )
+
+            response.raise_for_status()
+            data = response.json()
+
+            if not data.get("success") or not data.get("job_id"):
+                raise RuntimeError("Backend did not return a valid job ID.")
+
+            return data
+
+        except requests.RequestException as error:
+            raise RuntimeError(
+                f"Could not submit research job: {error}"
+            ) from error
+
+    @staticmethod
+    def get_research_job(job_id):
+        endpoint = f"{API_BASE_URL}/api/research/jobs/{job_id}"
+
+        try:
+            response = requests.get(
+                endpoint,
+                timeout=30,
+            )
+
+            response.raise_for_status()
+            return response.json()["job"]
+
+        except requests.RequestException as error:
+            raise RuntimeError(
+                f"Could not retrieve research job: {error}"
+            ) from error
+
+    @staticmethod
+    def list_research_jobs(limit=20, offset=0):
+        endpoint = f"{API_BASE_URL}/api/research/jobs"
+
+        try:
+            response = requests.get(
+                endpoint,
+                params={
+                    "limit": limit,
+                    "offset": offset,
+                },
+                timeout=30,
+            )
+
+            response.raise_for_status()
+            return response.json().get("items", [])
+
+        except requests.RequestException as error:
+            raise RuntimeError(
+                f"Could not retrieve research jobs: {error}"
+            ) from error
+
 
     @staticmethod
     def list_research_history(limit=20, offset=0):
