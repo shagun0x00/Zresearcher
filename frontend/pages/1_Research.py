@@ -39,11 +39,29 @@ if question:
 
     st.subheader("Live Research Activity")
 
+    status_placeholder = st.empty()
+    loading_placeholder = st.empty()
     activity_placeholder = st.empty()
+
     events = []
+
+    with status_placeholder.container():
+        st.info("Research is running. Agents are processing your request.")
+
+    with loading_placeholder.container():
+        st.progress(0, text="Initializing research workflow...")
 
     def update_progress(event):
         events.append(event)
+
+        # Event-based progress indicator.
+        progress_value = min(len(events) / 9, 0.95)
+
+        with loading_placeholder.container():
+            st.progress(
+                progress_value,
+                text="Research workflow is running..."
+            )
 
         with activity_placeholder.container():
             st.markdown("#### Research workflow")
@@ -54,12 +72,21 @@ if question:
                 )
 
     try:
-        result = api_service.run_research_stream(
-            question,
-            update_progress,
-        )
+        # Keep an active spinner visible during the entire API request.
+        with st.spinner("Research agents are working. Please wait..."):
+            result = api_service.run_research_stream(
+                question,
+                update_progress,
+            )
 
         st.session_state["latest_research"] = result
+
+        with loading_placeholder.container():
+            st.progress(1.0, text="Research completed.")
+
+        status_placeholder.success(
+            "Research execution completed successfully."
+        )
 
         with activity_placeholder.container():
             st.markdown("#### Research workflow")
@@ -69,11 +96,10 @@ if question:
                     f"**{item['stage']}** — {item['message']}"
                 )
 
-            st.success("Research execution completed.")
-
     except RuntimeError as error:
+        status_placeholder.empty()
+        loading_placeholder.empty()
         st.error(str(error))
-
 result = st.session_state.get("latest_research")
 
 if result:
